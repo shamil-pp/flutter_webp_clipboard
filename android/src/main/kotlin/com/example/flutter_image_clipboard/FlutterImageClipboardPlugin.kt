@@ -1,9 +1,8 @@
 package com.example.flutter_image_clipboard
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import androidx.annotation.NonNull
 import androidx.core.content.FileProvider
 import io.flutter.embedding.engine.plugins.FlutterPlugin
@@ -12,13 +11,10 @@ import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.MethodChannel.MethodCallHandler
 import io.flutter.plugin.common.MethodChannel.Result
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.io.IOException
 import android.net.Uri
 
-/** FlutterImageClipboardPlugin */
-class FlutterImageClipboardPlugin: FlutterPlugin, MethodCallHandler {
+class FlutterImageClipboardPlugin : FlutterPlugin, MethodCallHandler {
     private lateinit var channel: MethodChannel
     private lateinit var applicationContext: Context
 
@@ -36,17 +32,14 @@ class FlutterImageClipboardPlugin: FlutterPlugin, MethodCallHandler {
                 try {
                     val imageFile = File(path)
                     if (imageFile.exists()) {
-                        val fis = FileInputStream(imageFile)
-                        val bitmap = BitmapFactory.decodeStream(fis)
-                        fis.close()
-
-                        copyImageToClipboard(bitmap)
+                        val uri = copyFileToCache(imageFile)  // raw copy, no Bitmap
+                        copyUriToClipboard(uri)
                         result.success(null)
                     } else {
                         result.error("UNAVAILABLE", "Image file does not exist", null)
                     }
                 } catch (e: IOException) {
-                    result.error("UNAVAILABLE", "Failed to read image", null)
+                    result.error("UNAVAILABLE", "Failed to copy image: ${e.message}", null)
                 }
             } else {
                 result.error("INVALID_ARGUMENT", "Path argument is missing or empty", null)
@@ -56,29 +49,32 @@ class FlutterImageClipboardPlugin: FlutterPlugin, MethodCallHandler {
         }
     }
 
- private fun copyImageToClipboard(bitmap: Bitmap) {
-    val clipboard = applicationContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    val uri = saveImageToCache(bitmap)
-    
-    val mimeTypes = arrayOf( "image/webp.wasticker")
-    val item = ClipData.Item(uri)
-    
-    val clip = ClipData(
-        "Sticker", 
-        mimeTypes, 
-        item
-    )
-    
-    clipboard.setPrimaryClip(clip)
-}
-    private fun saveImageToCache(bitmap: Bitmap): Uri {
+    // Copies raw bytes — no decode, no re-encode, animation survives
+    private fun copyFileToCache(sourceFile: File): Uri {
         val cachePath = File(applicationContext.cacheDir, "images")
         cachePath.mkdirs()
-        val file = File(cachePath, "image.webp")
-        val fos = FileOutputStream(file)
-        bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSLESS, 100, fos)
-        fos.close()
-        return FileProvider.getUriForFile(applicationContext, "${applicationContext.packageName}.fileprovider", file)
+        val destFile = File(cachePath, "image.webp")
+        sourceFile.inputStream().use { input ->
+            destFile.outputStream().use { output ->
+                input.copyTo(output)
+            }
+        }
+        return FileProvider.getUriForFile(
+            applicationContext,
+            "${applicationContext.packageName}.fileprovider",
+            destFile
+        )
+    }
+
+    private fun copyUriToClipboard(uri: Uri) {
+        val clipboard =
+            applicationContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clip = ClipData(
+            "Sticker",
+            arrayOf("image/webp.wasticker"),
+            ClipData.Item(uri)
+        )
+        clipboard.setPrimaryClip(clip)
     }
 
     override fun onDetachedFromEngine(@NonNull binding: FlutterPlugin.FlutterPluginBinding) {
