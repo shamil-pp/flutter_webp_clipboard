@@ -25,41 +25,67 @@ public class FlutterImageClipboardPlugin: NSObject, FlutterPlugin {
       }
 
       let isAnimated = args["isAnimated"] as? Bool ?? false
-      if isAnimated {
-        // Animated WebP: GIF encoding is CPU-heavy — run off the main thread.
-        DispatchQueue.global(qos: .userInitiated).async {
-          // Animated WebP → Animated GIF ("com.compuserve.gif").
-          // Natively supported by iOS ImageIO; satisfies WhatsApp's transparency + animation checks.
-          let gifData = Self.createTransparentAnimatedGIF(from: rawData)
+      Self.prepareSticker(
+        rawData: rawData,
+        isAnimated: isAnimated
+      ) { preparedData in
+        guard let preparedData else {
+          result(
+            FlutterError(
+              code: "STICKER_PREPARATION_FAILED",
+              message: "Could not prepare sticker for the clipboard",
+              details: nil
+            )
+          )
+          return
+        }
 
-          var items: [String: Any] = [
+        if isAnimated {
+          UIPasteboard.general.setItems([[
             "org.webmproject.webp": rawData,
             "image/webp": rawData,
             "image/webp.wasticker": rawData,
             "net.whatsapp.image": rawData,
-          ]
-
-          if let gif = gifData {
-            items["com.compuserve.gif"] = gif
-            items["public.image"] = gif
-          } else if let image = UIImage(contentsOfFile: path),
-                    let pngData = Self.transparentPNG(from: image) {
-            // fallback
-            items["public.png"] = pngData
-          }
-
-          // UIPasteboard must be accessed on the main thread.
-          DispatchQueue.main.async {
-            UIPasteboard.general.setItems([items])
-            result(nil)
-          }
-        }
-      } else {
-        // Static: Dart already encoded a transparent PNG — set as UIImage.
-        if let image = UIImage(contentsOfFile: path) {
+            "com.compuserve.gif": preparedData,
+            "public.image": preparedData,
+          ]])
+        } else if let image = UIImage(data: preparedData) {
           UIPasteboard.general.image = image
         }
         result(nil)
+      }
+
+    case "prepareStickerForTransfer":
+      guard
+        let args = call.arguments as? [String: Any],
+        let typedData = args["bytes"] as? FlutterStandardTypedData,
+        let isAnimated = args["isAnimated"] as? Bool
+      else {
+        result(
+          FlutterError(
+            code: "INVALID_ARGS",
+            message: "Missing sticker bytes or animation status",
+            details: nil
+          )
+        )
+        return
+      }
+
+      Self.prepareSticker(
+        rawData: typedData.data,
+        isAnimated: isAnimated
+      ) { preparedData in
+        guard let preparedData else {
+          result(
+            FlutterError(
+              code: "STICKER_PREPARATION_FAILED",
+              message: "Could not prepare sticker for transfer",
+              details: nil
+            )
+          )
+          return
+        }
+        result(FlutterStandardTypedData(bytes: preparedData))
       }
 
     default:
@@ -69,11 +95,29 @@ public class FlutterImageClipboardPlugin: NSObject, FlutterPlugin {
 
   // MARK: – Helpers
 
+  /// Sticker encoding is performed away from the platform thread. Completion
+  /// returns on the main thread because Flutter results and UIPasteboard must
+  /// be used there.
+  private static func prepareSticker(
+    rawData: Data,
+    isAnimated: Bool,
+    completion: @escaping (Data?) -> Void
+  ) {
+    DispatchQueue.global(qos: .userInitiated).async {
+      let preparedData = isAnimated
+        ? animatedGIF(from: rawData)
+        : transparentPNG(from: rawData)
+      DispatchQueue.main.async {
+        completion(preparedData)
+      }
+    }
+  }
 
-  /// Draws [image] at 480×480 centred on a 512×512 transparent canvas and returns PNG data.
-  /// The 16-px transparent border gives ~12 % alpha pixels, which guarantees
-  /// WhatsApp iOS sticker detection recognizes opaque source images as stickers.
-  private static func transparentPNG(from image: UIImage) -> Data? {
+  /// Draws the image at 480×480 centred on a transparent 512×512 canvas.
+  /// The border guarantees enough transparent pixels for WhatsApp to classify
+  /// even a fully opaque source as a sticker.
+  private static func transparentPNG(from rawData: Data) -> Data? {
+    guard let image = UIImage(data: rawData) else { return nil }
     let size = CGSize(width: 512, height: 512)
     UIGraphicsBeginImageContextWithOptions(size, false, 1.0)
     image.draw(in: CGRect(x: 16, y: 16, width: 480, height: 480))
@@ -82,8 +126,7 @@ public class FlutterImageClipboardPlugin: NSObject, FlutterPlugin {
     return result?.pngData()
   }
 
-  /// Helper to extract single frame delay from WebP properties.
-  private static func getFrameDelay(source: CGImageSource, index: Int) -> Double {
+  private static func frameDelay(source: CGImageSource, index: Int) -> Double {
     if let sourceProps = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [String: Any],
        let webpProps = sourceProps[kCGImagePropertyWebPDictionary as String] as? [String: Any],
        let delayVal = webpProps[kCGImagePropertyWebPDelayTime as String]
@@ -95,17 +138,11 @@ public class FlutterImageClipboardPlugin: NSObject, FlutterPlugin {
     return 0.1
   }
 
-  /// Encodes animated WebP frames as an animated GIF.
-  /// Source is expected to already be 512×512 from the server.
-  private static func createTransparentAnimatedGIF(from rawData: Data) -> Data? {
+  /// Encodes animated WebP frames as an animated GIF while preserving timing.
+  private static func animatedGIF(from rawData: Data) -> Data? {
     guard let source = CGImageSourceCreateWithData(rawData as CFData, nil) else { return nil }
     let totalFrames = CGImageSourceGetCount(source)
     if totalFrames <= 1 { return nil }
-
-    return createGIF(source: source, totalFrames: totalFrames)
-  }
-
-  private static func createGIF(source: CGImageSource, totalFrames: Int) -> Data? {
     let mutableData = NSMutableData()
     let uti = "com.compuserve.gif" as CFString
 
@@ -133,7 +170,7 @@ public class FlutterImageClipboardPlugin: NSObject, FlutterPlugin {
         return nil
       }
 
-      let delay = getFrameDelay(source: source, index: index)
+      let delay = frameDelay(source: source, index: index)
       let frameProps: [String: Any] = [
         kCGImagePropertyGIFDictionary as String: [
           kCGImagePropertyGIFDelayTime as String: delay,
