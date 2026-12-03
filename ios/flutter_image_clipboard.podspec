@@ -13,8 +13,10 @@ A Flutter plugin that enables copying images to the clipboard on Android and IOS
   s.license          = { :file => '../LICENSE' }
   s.author           = { 'Numan Shakir' => 'numanshair248@gmail.com' }
   s.source           = { :path => '.' }
-  s.source_files = 'Classes/**/*'
+  s.source_files = 'flutter_image_clipboard/Sources/flutter_image_clipboard/**/*'
   s.dependency 'Flutter'
+  # Animated WebP decoding (StickerGIFEncoder); ImageIO is O(n²) for it.
+  s.dependency 'libwebp', '~> 1.0'
   s.platform = :ios, '13.0'
 
   # Flutter.framework does not contain a i386 slice.

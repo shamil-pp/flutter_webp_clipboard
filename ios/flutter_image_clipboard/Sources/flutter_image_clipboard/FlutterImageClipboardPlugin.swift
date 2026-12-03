@@ -105,7 +105,7 @@ public class FlutterImageClipboardPlugin: NSObject, FlutterPlugin {
   ) {
     DispatchQueue.global(qos: .userInitiated).async {
       let preparedData = isAnimated
-        ? animatedGIF(from: rawData)
+        ? StickerGIFEncoder.animatedGIF(from: rawData)
         : transparentPNG(from: rawData)
       DispatchQueue.main.async {
         completion(preparedData)
@@ -124,67 +124,5 @@ public class FlutterImageClipboardPlugin: NSObject, FlutterPlugin {
     let result = UIGraphicsGetImageFromCurrentImageContext()
     UIGraphicsEndImageContext()
     return result?.pngData()
-  }
-
-  private static func frameDelay(source: CGImageSource, index: Int) -> Double {
-    if let sourceProps = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [String: Any],
-       let webpProps = sourceProps[kCGImagePropertyWebPDictionary as String] as? [String: Any],
-       let delayVal = webpProps[kCGImagePropertyWebPDelayTime as String]
-         ?? webpProps[kCGImagePropertyWebPUnclampedDelayTime as String],
-       let delayNum = delayVal as? NSNumber,
-       delayNum.doubleValue > 0 {
-      return delayNum.doubleValue
-    }
-    return 0.1
-  }
-
-  /// Encodes animated WebP frames as an animated GIF while preserving timing.
-  private static func animatedGIF(from rawData: Data) -> Data? {
-    guard let source = CGImageSourceCreateWithData(rawData as CFData, nil) else { return nil }
-    let totalFrames = CGImageSourceGetCount(source)
-    if totalFrames <= 1 { return nil }
-    let mutableData = NSMutableData()
-    let uti = "com.compuserve.gif" as CFString
-
-    guard let destination = CGImageDestinationCreateWithData(
-      mutableData as CFMutableData,
-      uti,
-      totalFrames,
-      nil
-    ) else {
-      return nil
-    }
-
-    // Set GIF loop count (0 = infinite loop) and disable global color map
-    // to generate optimal per-frame local color palettes (reduces pixelation/color distortion).
-    let gifProperties = [
-      kCGImagePropertyGIFDictionary as String: [
-        kCGImagePropertyGIFLoopCount as String: 0,
-        kCGImagePropertyGIFHasGlobalColorMap as String: false
-      ]
-    ]
-    CGImageDestinationSetProperties(destination, gifProperties as CFDictionary)
-
-    for index in 0..<totalFrames {
-      guard let frameImage = CGImageSourceCreateImageAtIndex(source, index, nil) else {
-        return nil
-      }
-
-      let delay = frameDelay(source: source, index: index)
-      let frameProps: [String: Any] = [
-        kCGImagePropertyGIFDictionary as String: [
-          kCGImagePropertyGIFDelayTime as String: delay,
-          kCGImagePropertyGIFUnclampedDelayTime as String: delay
-        ]
-      ]
-
-      // Source is already 512×512 — add the frame directly without any redraw.
-      CGImageDestinationAddImage(destination, frameImage, frameProps as CFDictionary)
-    }
-
-    if CGImageDestinationFinalize(destination) {
-      return mutableData as Data
-    }
-    return nil
   }
 }
